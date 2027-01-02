@@ -2,6 +2,16 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+# Ensure the project root is available when Streamlit Cloud
+# launches this file from the dashboard directory.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 import pandas as pd
 import streamlit as st
 
@@ -20,7 +30,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Styling 
+# Styling
 
 st.markdown(
     """
@@ -72,7 +82,7 @@ settings = get_settings()
 db = LedgerDB(settings.db_path)
 
 
-# Header 
+# Header
 
 st.markdown(
     """
@@ -87,7 +97,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Navigation 
+# Navigation
 
 tab_overview, tab_results, tab_history, tab_cards, tab_live = st.tabs(
     [
@@ -100,7 +110,7 @@ tab_overview, tab_results, tab_history, tab_cards, tab_live = st.tabs(
 )
 
 
-# Load Runs 
+# Load Runs
 
 runs = db.list_runs(limit=100)
 
@@ -128,7 +138,7 @@ else:
     selected_items = []
 
 
-# Helpers 
+# Helpers
 
 def count_status(items, field, status):
     return sum(
@@ -180,7 +190,7 @@ def results_dataframe(items):
     return pd.DataFrame(rows)
 
 
-# Overview 
+# Overview
 
 with tab_overview:
     st.subheader("Evaluation Overview")
@@ -289,7 +299,7 @@ with tab_overview:
                 )
 
 
-# Evaluation Results 
+# Evaluation Results
 
 with tab_results:
     st.subheader("Detailed Evaluation Results")
@@ -346,7 +356,7 @@ with tab_results:
                 )
 
 
-# Run History 
+# Run History
 
 with tab_history:
     st.subheader("Evaluation Run History")
@@ -385,7 +395,7 @@ with tab_history:
         )
 
 
-#  Failure Cards 
+# Failure Cards
 
 with tab_cards:
     st.subheader("Confirmed Failure Evidence")
@@ -443,7 +453,7 @@ with tab_cards:
                 st.warning(card["evidence"])
 
 
-#  Live Perturbation
+# Live Perturbation
 
 with tab_live:
     st.subheader("Run One Perturbation On Demand")
@@ -561,7 +571,7 @@ with tab_live:
                 st.error(f"Target model unavailable: {exc}")
 
 
-#  Footer 
+# Footer
 
 st.divider()
 

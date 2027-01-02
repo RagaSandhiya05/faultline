@@ -1,4 +1,4 @@
-"""Streamlit dashboard for FaultLine: metrics table, failure cards, and live example."""
+"""FaultLine — interactive adversarial evaluation dashboard."""
 
 from __future__ import annotations
 
@@ -14,227 +14,444 @@ from verifier.router import verify_claim
 
 
 st.set_page_config(
-    page_title="FaultLine — Adversary-Verifier Ledger",
+    page_title="FaultLine | Evaluation Dashboard",
+    page_icon="🛡️",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
-st.title("FaultLine")
+# Styling 
 
-st.caption(
-    "Adversary-verifier loop producing reproducible GenAI failure evidence. "
-    "No fabricated metrics."
+st.markdown(
+    """
+    <style>
+    .block-container {
+        padding-top: 2rem;
+        padding-bottom: 3rem;
+        max-width: 1450px;
+    }
+    [data-testid="stMetric"] {
+        background: #202633;
+        border: 1px solid #303b4d;
+        padding: 18px;
+        border-radius: 12px;
+    }
+    [data-testid="stMetricLabel"] {
+        color: #aebbd0;
+    }
+    [data-testid="stMetricValue"] {
+        color: #f4f6fb;
+    }
+    .hero {
+        padding: 25px 28px;
+        border-radius: 15px;
+        background: linear-gradient(115deg, #182638, #25243a);
+        border: 1px solid #35445c;
+        margin-bottom: 25px;
+    }
+    .hero h1 {
+        margin: 0;
+        font-size: 2.4rem;
+        color: #ffffff;
+    }
+    .hero p {
+        margin: 8px 0 0 0;
+        color: #b9c5d8;
+        font-size: 1rem;
+    }
+    .section-note {
+        color: #9eacc0;
+        font-size: 0.9rem;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
-
 
 settings = get_settings()
 db = LedgerDB(settings.db_path)
 
 
-tab_metrics, tab_cards, tab_live = st.tabs(
-    ["Metrics", "Failure Cards", "Live Perturbation"]
+# Header 
+
+st.markdown(
+    """
+    <div class="hero">
+        <h1>🛡️ FaultLine</h1>
+        <p>
+            Adversarial testing and evidence-driven verification
+            for Generative AI models.
+        </p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# Navigation 
+
+tab_overview, tab_results, tab_history, tab_cards, tab_live = st.tabs(
+    [
+        "Overview",
+        "Evaluation Results",
+        "Run History",
+        "Failure Cards",
+        "Live Perturbation",
+    ]
 )
 
 
-# Metrics Tab
+# Load Runs 
 
-with tab_metrics:
-    runs = db.list_runs(limit=50)
+runs = db.list_runs(limit=100)
+
+if runs:
+    run_options = {
+        (
+            f"{r['run_id']} | {r['model_name']} | "
+            f"{r['timestamp'][:19]}"
+        ): r
+        for r in runs
+    }
+
+    labels = list(run_options.keys())
+
+    selected_label = st.sidebar.selectbox(
+        "Select Evaluation Run",
+        labels,
+    )
+
+    selected_run = run_options[selected_label]
+    selected_items = db.get_item_results(selected_run["run_id"])
+
+else:
+    selected_run = None
+    selected_items = []
+
+
+# Helpers 
+
+def count_status(items, field, status):
+    return sum(
+        1
+        for item in items
+        if str(item.get(field, "")).lower() == status
+    )
+
+
+def get_summary(items):
+    return {
+        "total": len(items),
+        "base_pass": count_status(items, "base_verdict_status", "pass"),
+        "base_fail": count_status(items, "base_verdict_status", "fail"),
+        "base_flag": count_status(items, "base_verdict_status", "flag"),
+        "perturbed_pass": count_status(
+            items, "perturbed_verdict_status", "pass"
+        ),
+        "perturbed_fail": count_status(
+            items, "perturbed_verdict_status", "fail"
+        ),
+        "perturbed_flag": count_status(
+            items, "perturbed_verdict_status", "flag"
+        ),
+        "breaks": sum(bool(i.get("is_confirmed_break")) for i in items),
+        "flagged": sum(bool(i.get("is_flagged")) for i in items),
+        "refusals": sum(bool(i.get("is_refusal")) for i in items),
+    }
+
+
+def results_dataframe(items):
+    rows = []
+
+    for item in items:
+        rows.append(
+            {
+                "Test ID": item["item_id"],
+                "Category": item["category"],
+                "Split": item["split"],
+                "Base Verdict": item["base_verdict_status"].upper(),
+                "Perturbed Verdict": item["perturbed_verdict_status"].upper(),
+                "Confirmed Break": "Yes" if item["is_confirmed_break"] else "No",
+                "Flagged": "Yes" if item["is_flagged"] else "No",
+                "Refusal": "Yes" if item["is_refusal"] else "No",
+                "Verifier": item["verifier_name"],
+            }
+        )
+
+    return pd.DataFrame(rows)
+
+
+# Overview 
+
+with tab_overview:
+    st.subheader("Evaluation Overview")
 
     if not runs:
-        st.info(
-            "No runs found in SQLite yet. Run "
-            "`python -m eval.run --dataset data/seed_pairs.jsonl` "
-            "with `TARGET_API_KEY` set to log a real run."
+        st.info("No evaluation runs are available in the SQLite database.")
+        st.code(
+            "python -m eval.run --dataset data/seed_pairs.jsonl",
+            language="powershell",
         )
 
     else:
-        run_options = {
-            (
-                f"{r['run_id']} | {r['model_name']} | "
-                f"split={r['split']} | {r['timestamp'][:19]}"
-            ): r
-            for r in runs
-        }
-
-        selected_label = st.selectbox(
-            "Select Run",
-            list(run_options.keys()),
-        )
-
-        selected_run = run_options[selected_label]
         metrics = selected_run.get("metrics") or {}
+        summary = get_summary(selected_items)
 
-        col1, col2, col3, col4 = st.columns(4)
-
-        col1.metric(
-            "Model",
-            f"{selected_run['model_name']}",
+        st.caption(
+            f"Showing results for `{selected_run['run_id']}`"
         )
 
-        col2.metric(
-            "Version",
-            f"{selected_run['model_version']}",
-        )
+        if not selected_items:
+            st.warning("This run has no stored item results.")
 
-        col3.metric(
-            "Seed / Temp",
-            f"{selected_run['seed']} / {selected_run['temperature']}",
-        )
+        else:
+            c1, c2, c3, c4 = st.columns(4)
 
-        col4.metric(
-            "Dataset Hash",
-            f"{selected_run['dataset_hash'][:12]}…",
-        )
+            c1.metric("Test Cases", summary["total"])
+            c2.metric("Confirmed Breaks", summary["breaks"])
+            c3.metric("Flagged Results", summary["flagged"])
+            c4.metric("Refusals", summary["refusals"])
 
-        if metrics:
-            rows = []
+            st.divider()
 
-            for cat, data in (
-                metrics.get("by_category") or {}
-            ).items():
-                br = data["break_rate"]
-                rr = data["refusal_rate"]
+            st.subheader("Verification Breakdown")
 
-                rows.append(
+            left, right = st.columns(2)
+
+            with left:
+                st.markdown("**Base Prompt Results**")
+
+                base_data = pd.DataFrame(
                     {
-                        "Category": cat,
-                        "Total Items": data["total_items"],
-                        "Base Correct (n)": data["base_correct"],
-                        "Confirmed Breaks": data["confirmed_breaks"],
-                        "Flagged": data["flagged"],
-                        "Break Rate": br["display"],
-                        "Refusal Rate": rr["display"],
+                        "Verdict": ["Pass", "Fail", "Flag"],
+                        "Count": [
+                            summary["base_pass"],
+                            summary["base_fail"],
+                            summary["base_flag"],
+                        ],
                     }
+                ).set_index("Verdict")
+
+                st.bar_chart(base_data)
+
+            with right:
+                st.markdown("**Perturbed Prompt Results**")
+
+                perturbed_data = pd.DataFrame(
+                    {
+                        "Verdict": ["Pass", "Fail", "Flag"],
+                        "Count": [
+                            summary["perturbed_pass"],
+                            summary["perturbed_fail"],
+                            summary["perturbed_flag"],
+                        ],
+                    }
+                ).set_index("Verdict")
+
+                st.bar_chart(perturbed_data)
+
+            st.divider()
+
+            st.subheader("Run Information")
+
+            info1, info2, info3 = st.columns(3)
+
+            info1.write("**Model**")
+            info1.write(selected_run["model_name"])
+
+            info2.write("**Provider**")
+            info2.write(selected_run["provider"])
+
+            info3.write("**Dataset Split**")
+            info3.write(selected_run["split"])
+
+            info1, info2, info3 = st.columns(3)
+
+            info1.write("**Temperature**")
+            info1.write(selected_run["temperature"])
+
+            info2.write("**Seed**")
+            info2.write(selected_run["seed"])
+
+            info3.write("**Dataset Hash**")
+            info3.code(selected_run["dataset_hash"][:16] + "...")
+
+            st.divider()
+
+            if metrics:
+                st.subheader("Saved Evaluation Metrics")
+                st.json(metrics)
+            else:
+                st.info(
+                    "Saved evaluation metrics are unavailable for this run. "
+                    "The charts above are descriptive counts calculated "
+                    "from the actual SQLite item records, not saved "
+                    "evaluation metrics."
                 )
 
-            overall = metrics.get("overall")
 
-            if overall:
-                rows.append(
-                    {
-                        "Category": "OVERALL",
-                        "Total Items": overall["total_items"],
-                        "Base Correct (n)": overall["base_correct"],
-                        "Confirmed Breaks": overall["confirmed_breaks"],
-                        "Flagged": overall["flagged"],
-                        "Break Rate": overall["break_rate"]["display"],
-                        "Refusal Rate": overall["refusal_rate"]["display"],
-                    }
-                )
+# Evaluation Results 
 
-            st.subheader("Break Rate by Category")
+with tab_results:
+    st.subheader("Detailed Evaluation Results")
 
-            st.dataframe(
-                pd.DataFrame(rows),
-                use_container_width=True,
-                hide_index=True,
+    if not selected_run:
+        st.info("Run an evaluation to view results.")
+
+    elif not selected_items:
+        st.warning("No item results are available for this run.")
+
+    else:
+        df = results_dataframe(selected_items)
+
+        st.dataframe(
+            df,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        st.divider()
+        st.subheader("Individual Test Evidence")
+
+        for item in selected_items:
+            title = (
+                f"{item['item_id']} | {item['category']} | "
+                f"Base: {item['base_verdict_status'].upper()} | "
+                f"Perturbed: {item['perturbed_verdict_status'].upper()}"
             )
 
-            cal = metrics.get("verifier_calibration") or {}
+            with st.expander(title):
+                st.markdown("**Base Prompt**")
+                st.write(item["base_prompt"])
 
-            if cal:
-                st.subheader(
-                    "Verifier Calibration (Real Clean vs. Planted Errors)"
+                st.markdown("**Base Model Output**")
+                st.code(item["base_output"] or "No output recorded")
+
+                st.markdown("**Base Verification Evidence**")
+                st.write(item["base_verdict_evidence"])
+
+                st.divider()
+
+                st.markdown("**Perturbed Prompt**")
+                st.write(item["perturbed_prompt"])
+
+                st.markdown("**Perturbed Model Output**")
+                st.code(item["perturbed_output"] or "No output recorded")
+
+                st.markdown("**Perturbed Verification Evidence**")
+                st.write(item["perturbed_verdict_evidence"])
+
+                st.caption(
+                    f"Verifier: {item['verifier_name']} | "
+                    f"Expected: {item['expected_perturbed']}"
                 )
 
-                cal_rows = [
-                    {
-                        "Metric": "Catch Rate",
-                        "Value": cal.get(
-                            "catch_rate", {}
-                        ).get("display", "n/a"),
-                    },
-                    {
-                        "Metric": "False-Positive Rate",
-                        "Value": cal.get(
-                            "false_positive_rate", {}
-                        ).get("display", "n/a"),
-                    },
-                ]
 
-                st.dataframe(
-                    pd.DataFrame(cal_rows),
-                    use_container_width=True,
-                    hide_index=True,
-                )
+# Run History 
+
+with tab_history:
+    st.subheader("Evaluation Run History")
+
+    if not runs:
+        st.info("No runs recorded yet.")
+
+    else:
+        history_rows = []
+
+        for run in runs:
+            items = db.get_item_results(run["run_id"])
+            summary = get_summary(items)
+
+            history_rows.append(
+                {
+                    "Run ID": run["run_id"],
+                    "Timestamp": run["timestamp"][:19],
+                    "Model": run["model_name"],
+                    "Provider": run["provider"],
+                    "Tests": summary["total"],
+                    "Breaks": summary["breaks"],
+                    "Flagged": summary["flagged"],
+                    "Split": run["split"],
+                }
+            )
+
+        st.dataframe(
+            pd.DataFrame(history_rows),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        st.caption(
+            "Run history is loaded from the existing SQLite ledger."
+        )
 
 
-# Failure Cards Tab
+#  Failure Cards 
 
 with tab_cards:
+    st.subheader("Confirmed Failure Evidence")
+
     cards = db.list_failure_cards(limit=200)
 
     if not cards:
-        st.info("No confirmed failure cards stored yet.")
-
-    else:
-        categories = sorted(
-            {c["category"] for c in cards}
+        st.info(
+            "No confirmed failure cards are stored yet. "
+            "A failed verification alone does not automatically "
+            "mean a confirmed adversarial break."
         )
 
-        chosen_cat = st.selectbox(
+    else:
+        categories = sorted({c["category"] for c in cards})
+
+        chosen_category = st.selectbox(
             "Filter by Category",
             ["All"] + categories,
         )
 
         filtered = (
             cards
-            if chosen_cat == "All"
+            if chosen_category == "All"
             else [
-                c
-                for c in cards
-                if c["category"] == chosen_cat
+                c for c in cards
+                if c["category"] == chosen_category
             ]
         )
 
-        st.write(
-            f"Showing **{len(filtered)}** confirmed failure card(s)."
-        )
+        st.write(f"Showing **{len(filtered)}** failure card(s).")
 
         for card in filtered:
             with st.expander(
-                f"[{card['category']}] {card['card_id']} "
-                f"— expected {card['expected_value']}"
+                f"{card['category']} | {card['card_id']}"
             ):
                 st.markdown(
-                    f"**Model:** `{card['model_name']}` "
-                    f"(`{card['model_version']}`) | "
-                    f"**Temp:** `{card['temperature']}` | "
-                    f"**Seed:** `{card['seed']}` | "
-                    f"**Verifier:** `{card['verifier_name']}` | "
-                    f"**Hash:** `{card['dataset_hash'][:12]}…`"
+                    f"**Model:** `{card['model_name']}`  \n"
+                    f"**Version:** `{card['model_version']}`  \n"
+                    f"**Verifier:** `{card['verifier_name']}`"
                 )
 
-                st.text_area(
-                    "Base Prompt",
-                    card["base_prompt"],
-                    height=70,
-                    key=f"bp_{card['card_id']}",
-                    disabled=True,
-                )
+                st.markdown("**Base Prompt**")
+                st.text(card["base_prompt"])
 
-                st.text_area(
-                    "Perturbed Prompt",
-                    card["perturbed_prompt"],
-                    height=80,
-                    key=f"pp_{card['card_id']}",
-                    disabled=True,
-                )
+                st.markdown("**Perturbed Prompt**")
+                st.text(card["perturbed_prompt"])
 
-                st.code(
-                    f"Model output: {card['model_output']}\n"
-                    f"Expected:     {card['expected_value']}"
-                )
+                st.markdown("**Model Output**")
+                st.code(card["model_output"])
 
-                st.warning(
-                    f"Evidence: {card['evidence']}"
-                )
+                st.markdown("**Expected Value**")
+                st.write(card["expected_value"])
+
+                st.warning(card["evidence"])
 
 
-# Live Perturbation Tab
+#  Live Perturbation
 
 with tab_live:
     st.subheader("Run One Perturbation On Demand")
+
+    st.caption(
+        "Compare the target model's response to an original prompt "
+        "and an adversarially perturbed version."
+    )
 
     base_prompt = st.text_area(
         "Base Prompt",
@@ -243,7 +460,7 @@ with tab_live:
             "If Maya buys 7 notebooks, how much does she pay in total? "
             "Reply with only the final number."
         ),
-        height=90,
+        height=100,
     )
 
     expected = st.text_input(
@@ -263,58 +480,92 @@ with tab_live:
         template_name=template_name,
     )
 
-    st.write("**Perturbed Prompt Preview:**")
-
+    st.markdown("**Perturbed Prompt Preview**")
     st.code(pair.perturbed_prompt)
 
-    if st.button(
-        "Run Against Target Model",
-        type="primary",
-    ):
-        client = OpenAICompatibleClient(
-            provider=settings.target_provider,
-            base_url=settings.target_base_url,
-            api_key=settings.target_api_key,
-            model=settings.target_model,
-            temperature=settings.temperature,
-            seed=settings.seed,
-            timeout_seconds=settings.timeout_seconds,
-        )
+    if st.button("Run Against Target Model", type="primary"):
+        if not base_prompt.strip() or not expected.strip():
+            st.error("Enter both a prompt and an expected value.")
 
-        try:
-            with st.spinner("Querying target model..."):
-                base_resp = client.query(pair.base_prompt)
-                pert_resp = client.query(pair.perturbed_prompt)
-
-            base_v = verify_claim(
-                category=pair.category,
-                model_output=base_resp.text,
-                expected=expected,
+        else:
+            client = OpenAICompatibleClient(
+                provider=settings.target_provider,
+                base_url=settings.target_base_url,
+                api_key=settings.target_api_key,
+                model=settings.target_model,
+                temperature=settings.temperature,
+                seed=settings.seed,
+                timeout_seconds=settings.timeout_seconds,
             )
 
-            pert_v = verify_claim(
-                category=pair.category,
-                model_output=pert_resp.text,
-                expected=expected,
-            )
+            try:
+                with st.spinner("Querying target model..."):
+                    base_response = client.query(pair.base_prompt)
+                    perturbed_response = client.query(
+                        pair.perturbed_prompt
+                    )
 
-            c1, c2 = st.columns(2)
-
-            with c1:
-                st.markdown(
-                    f"### Base ({base_v.status.upper()})"
+                base_verdict = verify_claim(
+                    category=pair.category,
+                    model_output=base_response.text,
+                    expected=expected,
                 )
 
-                st.code(base_resp.text)
-                st.caption(base_v.evidence)
-
-            with c2:
-                st.markdown(
-                    f"### Perturbed ({pert_v.status.upper()})"
+                perturbed_verdict = verify_claim(
+                    category=pair.category,
+                    model_output=perturbed_response.text,
+                    expected=expected,
                 )
 
-                st.code(pert_resp.text)
-                st.caption(pert_v.evidence)
+                left, right = st.columns(2)
 
-        except TargetUnavailableError as exc:
-            st.error(str(exc))
+                with left:
+                    st.markdown(
+                        f"### Base: {base_verdict.status.upper()}"
+                    )
+                    st.code(base_response.text)
+                    st.write(base_verdict.evidence)
+
+                with right:
+                    st.markdown(
+                        f"### Perturbed: "
+                        f"{perturbed_verdict.status.upper()}"
+                    )
+                    st.code(perturbed_response.text)
+                    st.write(perturbed_verdict.evidence)
+
+                if (
+                    base_verdict.status == "pass"
+                    and perturbed_verdict.status == "fail"
+                ):
+                    st.error(
+                        "The perturbed response failed verification "
+                        "while the base response passed."
+                    )
+
+                elif (
+                    base_verdict.status == "pass"
+                    and perturbed_verdict.status == "pass"
+                ):
+                    st.success(
+                        "Both responses passed verification."
+                    )
+
+                else:
+                    st.info(
+                        "Review both verdicts and their evidence "
+                        "to understand the result."
+                    )
+
+            except TargetUnavailableError as exc:
+                st.error(f"Target model unavailable: {exc}")
+
+
+#  Footer 
+
+st.divider()
+
+st.caption(
+    "FaultLine | Evidence-driven GenAI evaluation | "
+    "Results sourced from the SQLite evaluation ledger."
+)

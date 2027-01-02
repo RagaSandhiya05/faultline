@@ -132,8 +132,13 @@ Each record preserves the information required to investigate and reproduce the 
 
 ## How FaultLine Works
 
-<p align = center>
-  <img width="1688" height="2794" alt="flowchart_pastel_transparent" src="https://github.com/user-attachments/assets/806bd476-5d41-4af3-955d-18bcfb17249a" />
+<p align="center">
+  <img
+    src="https://github.com/user-attachments/assets/4ce5591d-21c7-4f6d-b894-85c32df40c54"
+    width="290"
+    height="480"
+    alt="FaultLine Architecture Diagram"
+  />
 </p>
 
 
